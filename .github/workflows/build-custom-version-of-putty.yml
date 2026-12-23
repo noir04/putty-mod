@@ -11,25 +11,34 @@ jobs:
       - name: Get latest PuTTY release
         id: get_release
         run: |
+          set -euo pipefail
           LATEST_TAG=$(git ls-remote --tags --refs https://git.tartarus.org/simon/putty.git \
             | grep -oE 'refs/tags/[0-9]+\.[0-9]+(\.[0-9]+)?$' \
             | sed 's|refs/tags/||' \
             | sort -V \
             | tail -n1)
-          echo "tag=$LATEST_TAG" >> $GITHUB_OUTPUT
+          if [ -z "$LATEST_TAG" ]; then
+            echo "ERROR: Could not determine latest PuTTY release tag"
+            exit 1
+          fi
+          echo "Latest PuTTY tag: $LATEST_TAG"
+          echo "tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
           git clone --depth 1 --branch "$LATEST_TAG" https://git.tartarus.org/simon/putty.git .
         shell: bash
 
-      - name: Increase session list visible height
+      - name: Patch session list height and version info
         run: |
-          Write-Host "=== Modifying PuTTY session list height ==="
+          Write-Host "=== Modifying PuTTY source ==="
           $errorOccurred = $false
 
-          $newRows = 45        # was 37 (+21.6% more rows; +38 rows over stock 7)
-          $newDlgBottom = 534  # was 470 (235 + 304 - 5 padding)
-          $newWinHeight = 556  # was 492 (252 + 38*8)
+          # Size presets:
+          #   ~20% more rows (+8 rows over 37):   45 / 534 / 556
+          #   ~20% taller window (+12 rows):     49 / 566 / 588
+          $newRows = 45
+          $newDlgBottom = 534
+          $newWinHeight = 556
 
-          # Change 1: config.c
+          # Change 1: Increase session listbox height in config.c
           if (Test-Path "config.c") {
             $content = Get-Content "config.c" -Raw
             $original = $content
@@ -46,7 +55,7 @@ jobs:
             $errorOccurred = $true
           }
 
-          # Change 2: windows/dialog.c
+          # Change 2: Increase dialog layout height in windows/dialog.c
           if (Test-Path "windows\dialog.c") {
             $content = Get-Content "windows\dialog.c" -Raw
             $original = $content
@@ -63,7 +72,7 @@ jobs:
             $errorOccurred = $true
           }
 
-          # Change 3: windows/putty-common.rc2
+          # Change 3: Increase main dialog & Change Settings dialog size in windows/putty-common.rc2
           if (Test-Path "windows\putty-common.rc2") {
             $content = Get-Content "windows\putty-common.rc2" -Raw
             $original = $content
@@ -72,7 +81,6 @@ jobs:
               Write-Host "ERROR: windows/putty-common.rc2 IDD_MAINBOX pattern not found!"
               $errorOccurred = $true
             } else {
-              # Also resize Change Settings dialog (IDD_RECONF) if present so Apply/Cancel aren't clipped
               $content = $content -replace 'IDD_RECONF DIALOG DISCARDABLE 0, 0, 300, 252', "IDD_RECONF DIALOG DISCARDABLE 0, 0, 350, $newWinHeight"
               Set-Content "windows\putty-common.rc2" $content -NoNewline
               Write-Host "  windows/putty-common.rc2: dialog size = 350x$newWinHeight"
@@ -82,9 +90,36 @@ jobs:
             $errorOccurred = $true
           }
 
+          # Change 4: Set release version info in version.h (fixes "Unidentified build")
+          if (Test-Path "version.h") {
+            $tag = "${{ steps.get_release.outputs.tag }}"
+            $parts = @($tag.Split('.'))
+            while ($parts.Count -lt 4) { $parts += '0' }
+            $binVer = ($parts[0..3]) -join ','
+
+            $content = Get-Content "version.h" -Raw
+            $original = $content
+            $content = $content -replace '#define TEXTVER "Unidentified build"', "#define RELEASE $tag`n#define TEXTVER `"Release $tag (Custom XL)`""
+            $content = $content -replace '#define SSHVER "-Unidentified-Local-Build"', "#define SSHVER `"-Release-$tag`""
+            $content = $content -replace '#define BINARY_VERSION 0,0,0,0', "#define BINARY_VERSION $binVer"
+            if ($content -eq $original) {
+              Write-Host "ERROR: version.h patterns not found!"
+              $errorOccurred = $true
+            } else {
+              Set-Content "version.h" $content -NoNewline -Encoding Ascii
+              Write-Host "  version.h: Release $tag (Custom XL) / $binVer"
+            }
+          } else {
+            Write-Host "ERROR: version.h not found!"
+            $errorOccurred = $true
+          }
+
           if ($errorOccurred) {
+            Write-Host "=== ABORTING: One or more modifications failed ==="
             exit 1
           }
+
+          Write-Host "=== All modifications complete ==="
         shell: powershell
 
       - name: Set up MSVC environment
