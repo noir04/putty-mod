@@ -6,116 +6,104 @@ on:
 jobs:
   build-putty:
     runs-on: windows-latest
-    
+
     steps:
       - name: Get latest PuTTY release
         id: get_release
         run: |
-          # Fetch tags and get the latest release tag
-          LATEST_TAG=$(git ls-remote --tags --refs https://git.tartarus.org/simon/putty.git | grep -o 'refs/tags/[0-9].*' | sort -V | tail -n1 | sed 's|refs/tags/||')
+          LATEST_TAG=$(git ls-remote --tags --refs https://git.tartarus.org/simon/putty.git \
+            | grep -oE 'refs/tags/[0-9]+\.[0-9]+(\.[0-9]+)?$' \
+            | sed 's|refs/tags/||' \
+            | sort -V \
+            | tail -n1)
           echo "tag=$LATEST_TAG" >> $GITHUB_OUTPUT
-          git clone --depth 1 --branch $LATEST_TAG https://git.tartarus.org/simon/putty.git .
+          git clone --depth 1 --branch "$LATEST_TAG" https://git.tartarus.org/simon/putty.git .
         shell: bash
-      
-      - name: Set up build environment
-        run: |
-          choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y
-          choco install visualstudio2022buildtools --package-parameters "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive" -y
-        shell: powershell
-      
+
       - name: Increase session list visible height
         run: |
-          # Many thanks to https://www.reddit.com/user/sitytitan/ for finding the things that we need to change https://www.reddit.com/r/sysadmin/comments/1ccmt2g/putty_xl_bigger_session_window/
           Write-Host "=== Modifying PuTTY session list height ==="
-          
           $errorOccurred = $false
-          
-          # Change 1: Increase session listbox height in config.c
+
+          $newRows = 45        # was 37 (+21.6% more rows; +38 rows over stock 7)
+          $newDlgBottom = 534  # was 470 (235 + 304 - 5 padding)
+          $newWinHeight = 556  # was 492 (252 + 38*8)
+
+          # Change 1: config.c
           if (Test-Path "config.c") {
-            Write-Host "Modifying config.c..."
             $content = Get-Content "config.c" -Raw
             $original = $content
-            $content = $content -replace 'ssd->listbox->listbox\.height = 7;', 'ssd->listbox->listbox.height = 37;'
-            
+            $content = $content -replace 'ssd->listbox->listbox\.height = 7;', "ssd->listbox->listbox.height = $newRows;"
             if ($content -eq $original) {
-              Write-Host "ERROR: Failed to modify config.c - pattern not found!"
+              Write-Host "ERROR: config.c pattern not found!"
               $errorOccurred = $true
             } else {
-              Set-Content "config.c" $content
-              Write-Host "  Changed listbox height from 7 to 37"
+              Set-Content "config.c" $content -NoNewline
+              Write-Host "  config.c: listbox.height = $newRows"
             }
           } else {
             Write-Host "ERROR: config.c not found!"
             $errorOccurred = $true
           }
-          
-          # Change 2: Increase dialog height in windows/dialog.c
+
+          # Change 2: windows/dialog.c
           if (Test-Path "windows\dialog.c") {
-            Write-Host "Modifying windows/dialog.c..."
             $content = Get-Content "windows\dialog.c" -Raw
             $original = $content
-            $content = $content -replace 'pds_create_controls\(pds, TREE_BASE, IDCX_STDBASE, 3, 3, 235, ""\);', 'pds_create_controls(pds, TREE_BASE, IDCX_STDBASE, 3, 3, 470, "");'
-            
+            $content = $content -replace 'pds_create_controls\(pds, TREE_BASE, IDCX_STDBASE, 3, 3, 235, ""\);', "pds_create_controls(pds, TREE_BASE, IDCX_STDBASE, 3, 3, $newDlgBottom, `"`");"
             if ($content -eq $original) {
-              Write-Host "ERROR: Failed to modify windows/dialog.c - pattern not found!"
+              Write-Host "ERROR: windows/dialog.c pattern not found!"
               $errorOccurred = $true
             } else {
-              Set-Content "windows\dialog.c" $content
-              Write-Host "  Changed dialog height from 235 to 470"
+              Set-Content "windows\dialog.c" $content -NoNewline
+              Write-Host "  windows/dialog.c: dialog height = $newDlgBottom"
             }
           } else {
             Write-Host "ERROR: windows/dialog.c not found!"
             $errorOccurred = $true
           }
-          
-          # Change 3: Increase main dialog box size in windows/putty-common.rc2
+
+          # Change 3: windows/putty-common.rc2
           if (Test-Path "windows\putty-common.rc2") {
-            Write-Host "Modifying windows/putty-common.rc2..."
             $content = Get-Content "windows\putty-common.rc2" -Raw
             $original = $content
-            $content = $content -replace 'IDD_MAINBOX DIALOG DISCARDABLE 0, 0, 300, 252', 'IDD_MAINBOX DIALOG DISCARDABLE 0, 0, 350, 492'
-            
+            $content = $content -replace 'IDD_MAINBOX DIALOG DISCARDABLE 0, 0, 300, 252', "IDD_MAINBOX DIALOG DISCARDABLE 0, 0, 350, $newWinHeight"
             if ($content -eq $original) {
-              Write-Host "ERROR: Failed to modify windows/putty-common.rc2 - pattern not found!"
+              Write-Host "ERROR: windows/putty-common.rc2 IDD_MAINBOX pattern not found!"
               $errorOccurred = $true
             } else {
-              Set-Content "windows\putty-common.rc2" $content
-              Write-Host "  Changed main dialog from 300x252 to 350x492"
+              # Also resize Change Settings dialog (IDD_RECONF) if present so Apply/Cancel aren't clipped
+              $content = $content -replace 'IDD_RECONF DIALOG DISCARDABLE 0, 0, 300, 252', "IDD_RECONF DIALOG DISCARDABLE 0, 0, 350, $newWinHeight"
+              Set-Content "windows\putty-common.rc2" $content -NoNewline
+              Write-Host "  windows/putty-common.rc2: dialog size = 350x$newWinHeight"
             }
           } else {
             Write-Host "ERROR: windows/putty-common.rc2 not found!"
             $errorOccurred = $true
           }
-          
+
           if ($errorOccurred) {
-            Write-Host ""
-            Write-Host "=== ABORTING: One or more modifications failed ==="
             exit 1
           }
-          
-          Write-Host ""
-          Write-Host "=== All modifications complete ==="
         shell: powershell
-      
-      - name: Configure build with CMake
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure and build PuTTY
         run: |
-          mkdir build
-          cd build
-          cmake .. -G "Visual Studio 17 2022" -A x64
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target putty --parallel
         shell: cmd
-      
-      - name: Build PuTTY
-        run: |
-          cd build
-          cmake --build . --config Release
-        shell: cmd
-      
+
       - name: Collect artifacts
         run: |
           mkdir output
-          Copy-Item "build\Release\putty.exe" "output\" -ErrorAction Stop
+          Copy-Item "build\putty.exe" "output\" -ErrorAction Stop
         shell: powershell
-      
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
